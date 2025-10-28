@@ -1,0 +1,88 @@
+---
+title: "Data Preprocessing"
+output: pdf_document
+author: Lilith Kotler
+---
+
+```{r, load_libs}
+library(tidyverse, quietly = TRUE)
+```
+
+```{r, load_data}
+# Load data in as tibble
+file <- "Data/Data_Cortex_Nuclear.csv"
+df <- read_csv(file, show_col_types = FALSE)
+
+# Original dimensions of data
+dim(df)
+```
+
+
+```{r, count_na}
+# Easy way to regularly check NAs in each column/row
+na.col <- function(df){
+  df.new <- df %>%
+    rowwise() %>%
+    mutate(na_count = sum(is.na(across(everything())))) %>%
+    ungroup()
+  return(df.new)
+}
+
+df <- na.col(df)
+sum(df$na_count)
+```
+
+
+```{r, rm_3_obs_43_na}
+# Determine how many rows are in each na_count category
+df %>%
+  count(na_count)
+# Removing the 3 observations with 43 Na's
+df <- df %>%
+  filter(na_count != 43)
+```
+
+```{r, rm_col_many_na}
+# We can see that six columns have a significant number of Na's
+col.na <- sapply(df, function(x) sum(is.na(x)))
+col.na[col.na != 0]
+
+# Removing columns with large amounts of Na's (75 or more)
+df <- df %>%
+  select_if(~ sum(is.na(.)) < 75)
+```
+
+
+```{r, rm_rows_w_na}
+# Now there are only three remaining columns with NA's
+NAs <- sapply(df, function(x) sum(is.na(x)))
+NAs[NAs != 0]
+
+# Re-calculate na_count column and filter
+df <- na.col(df)
+df %>%
+  filter(na_count > 0) %>%
+  select_if(~ sum(is.na(.)) > 0)
+
+# There isn't an overlap between the Na's in ELK_N and Bcatenin_N as suspected, but will remove all observations anyways because 30 << 1077, so it shouldn't have a significant impact on the overall data set
+
+# No overlap between Na's in ELK_N and Bcatenin_N, so will remove 30 more observations
+df <- na.omit(df)
+```
+
+```{r, save_df}
+df <- df %>%
+  # Want to move 4 last columns to front to see all qualitative variables in one place
+  relocate(c("Behavior", "Genotype", "Treatment"), .after = MouseID) %>%
+  # Removing unnecessary columns
+  select(-c(na_count, MouseID, class))
+
+# Final data frame has 1047 observations across 72 columns
+dim(df)
+
+# Now, saving df to new CSV
+file <- "Data/processed_mouse_prot_exp.csv"
+write_csv(df, file)
+```
+
+

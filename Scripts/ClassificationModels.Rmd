@@ -1,0 +1,296 @@
+---
+title: "ClassificationModels"
+output: pdf_document
+author: Lilith Kotler
+---
+
+```{r, load_libs}
+library(tidyverse)
+library(caret)
+library(MASS)
+library(e1071)
+library(pROC)
+library(patchwork)
+```
+
+```{r, load_data}
+file <- "Data/shrunken_mouse_prot_exp.csv"
+df <- read_csv(file)
+```
+
+## LDA
+
+```{r}
+# Creating function to do model selection via CV
+set.seed(27)
+# Setting aside testing data for later (using an 70/30 split for training/testing)
+train <- sample(1:nrow(df), nrow(df)*0.7)
+test <- -train
+train.df <- df[train,]
+test.df <- df[test,]
+folds <- createFolds(train.df$Behavior)
+
+# Function to calculate CV error for given LDA model
+cv.lda <- function(formula, folds, df){
+  test.err <- numeric(length(folds))
+  for (i in 1:length(folds)){
+    train <- df[setdiff(1:nrow(df), folds[[i]]), ]
+    test <- df[folds[[i]], ]
+    lda.fit <- lda(formula, train)
+    lda.pred <- predict(lda.fit, test)$class
+    test.err[i] <- mean(lda.pred != test$Behavior)
+  }
+  return(mean(test.err))
+}
+
+# Function that calls cv.lda to find best new predictor according to CV error
+lda.best.var <- function(pred, folds, form.prefix = "Behavior ~", df){
+  cv.err <- numeric(length(pred))
+  for (i in 1:length(pred)){
+    cv.err[i] <- cv.lda(as.formula(paste(form.prefix, pred[i])), folds, df)
+  }
+  i.min <- which.min(cv.err)
+  return(cv.err)
+}
+
+# Initial evaluation of LDA model to add first predictor
+formula.pre <- "Behavior ~"
+pred <- names(df)[-1] # Don't want to include response
+cv.err <- lda.best.var(pred, folds, formula.pre, train.df)
+# Save best CV error to variable
+best.cv <- min(cv.err)
+i <- which.min(cv.err)
+# Want to keep track of predictors and their corresponding CV errors
+lda.pred <- list(c(pred[i], best.cv))
+# Add predictor to formula before removing from list to be iterated over
+formula.pre <- paste(formula.pre, pred[i], "+")
+pred <- pred[!pred %in% pred[i]]
+
+# Initialize variable to control while loop
+continue <- 1
+# Repeat what was done above iteratively, adding variables until the CV error stops changing
+while(continue == 1){
+  new.cv.err <- lda.best.var(pred, folds, formula.pre, train.df)
+  new.best.cv <- min(new.cv.err)
+  i <- which.min(new.cv.err)
+  lda.pred <- c(lda.pred, list(c(pred[i], new.best.cv)))
+  formula.pre <- paste(formula.pre, pred[i], "+")
+  pred <- pred[!pred %in% pred[i]]
+  # Check to determine if loop should continue
+  if (best.cv != new.best.cv){
+    best.cv <- new.best.cv
+  } else {
+    # Stop loop when CV error stops changing
+    continue <- 0
+  }
+}
+
+lda.pred
+formula.pre
+# Behavior ~ SOD1_N + pERK_N + pP70S6_N + pCASP9_N + Genotype + CaNA_N + BAX_N + Treatment
+```
+
+
+```{r}
+# Now, fit best model with all training data, then predict with testing data
+lda.fit <- lda(Behavior ~ SOD1_N + pERK_N + pP70S6_N + pCASP9_N + Genotype + CaNA_N + BAX_N + Treatment, train.df)
+lda.fit
+
+lda.pred <- predict(lda.fit, test.df)
+# Calculate test error
+mean(lda.pred$class != test.df$Behavior)
+
+confusionMatrix(as.factor(test.df$Behavior), as.factor(lda.pred$class))
+
+lda.prob <- lda.pred$posterior[, 1]
+lda.roc <- roc(test.df$Behavior, lda.prob)
+auc(lda.roc)
+```
+
+## Naive Bayes
+
+```{r}
+# Creating function to do model selection via CV
+set.seed(27)
+# Setting aside testing data for later (using an 70/30 split for training/testing)
+train <- sample(1:nrow(df), nrow(df)*0.7)
+test <- -train
+train.df <- df[train,]
+test.df <- df[test,]
+folds <- createFolds(train.df$Behavior)
+
+# Function to calculate CV error for given Naive Bayes model
+cv.naiveBayes <- function(formula, folds, df){
+  test.err <- numeric(length(folds))
+  for (i in 1:length(folds)){
+    train <- df[setdiff(1:nrow(df), folds[[i]]), ]
+    test <- df[folds[[i]], ]
+    nb.fit <- naiveBayes(formula, train)
+    nb.pred <- predict(nb.fit, test)
+    test.err[i] <- mean(nb.pred != test$Behavior)
+  }
+  return(mean(test.err))
+}
+
+# Function that calls cv.naiveBayes to find best new predictor according to CV error
+nb.best.pred <- function(pred, folds, form.prefix = "Behavior ~", df){
+  cv.err <- numeric(length(pred))
+  for (i in 1:length(pred)){
+    cv.err[i] <- cv.naiveBayes(as.formula(paste(form.prefix, pred[i])), folds, df)
+  }
+  return(cv.err)
+}
+
+# Selecting first predictor to be included in model
+form.prefix <- "Behavior ~"
+pred <- names(df)[-1]
+cv.err <- nb.best.pred(pred, folds, form.prefix, train.df)
+best <- min(cv.err)
+i <- which.min(cv.err)
+
+# Initializing list to keep track of predictors
+nb.model <- list(c(pred[i], best))
+# Updating formula
+form.prefix <- paste(form.prefix, pred[i], "+")
+# Removing predictor added to model from list of predictors
+pred <- pred[!pred %in% pred[i]]
+
+# Iteratively add predictors using CV error
+continue <- 1
+while (continue == 1){
+  new.cv.err <- nb.best.pred(pred, folds, form.prefix, train.df)
+  new.best <- min(new.cv.err)
+  i <- which.min(new.cv.err)
+  nb.model <- c(nb.model, list(c(pred[i], new.best)))
+  form.prefix <- paste(form.prefix, pred[i], "+")
+  pred <- pred[!pred %in% pred[i]]
+  
+  if (best != new.best){
+    best <- new.best
+  } else {
+    continue <- 0
+  }
+}
+
+nb.model
+form.prefix
+# Behavior ~ SOD1_N + pERK_N + Tau_N + GFAP_N
+```
+
+```{r}
+nb.fit <- naiveBayes(Behavior ~ SOD1_N + pERK_N + Tau_N + GFAP_N, train.df)
+nb.fit$tables
+
+nb.pred <- predict(nb.fit, test.df)
+# Calculate test error
+mean(nb.pred != test.df$Behavior)
+
+# Get confusion matrix
+confusionMatrix(as.factor(test.df$Behavior), as.factor(nb.pred))
+
+# Get ROC and AUC
+nb.prob <- predict(nb.fit, test.df, type = "raw")
+nb.roc <- roc(test.df$Behavior, nb.prob[, 1])
+auc(nb.roc)
+```
+
+## QDA
+
+```{r}
+# Creating function to do model selection via CV
+set.seed(27)
+# Setting aside testing data for later (using an 70/30 split for training/testing)
+train <- sample(1:nrow(df), nrow(df)*0.7)
+test <- -train
+train.df <- df[train,]
+test.df <- df[test,]
+folds <- createFolds(train.df$Behavior)
+
+# Function to calculate CV error for given QDA model
+cv.qda <- function(formula, folds, df){
+  test.err <- numeric(length(folds))
+  for (i in 1:length(folds)){
+    train <- df[setdiff(1:nrow(df), folds[[i]]), ]
+    test <- df[folds[[i]], ]
+    qda.fit <- qda(formula, train)
+    qda.pred <- predict(qda.fit, test)$class
+    test.err[i] <- mean(qda.pred != test$Behavior)
+  }
+  return(mean(test.err))
+}
+
+qda.best.var <- function(pred, folds, form.prefix = "Behavior ~", df){
+  cv.err <- numeric(length(pred))
+  for (i in 1:length(pred)){
+    cv.err[i] <- cv.qda(as.formula(paste(form.prefix, pred[i])), folds, df)
+  }
+  i.min <- which.min(cv.err)
+  return(cv.err)
+}
+
+# Initial evaluation of QDA model to add first predictor
+formula.pre <- "Behavior ~"
+pred <- names(df)[-1] # Don't want to include response
+cv.err <- qda.best.var(pred, folds, formula.pre, train.df)
+# Save best CV error to variable
+best.cv <- min(cv.err)
+i <- which.min(cv.err)
+# Want to keep track of predictors and their corresponding CV errors
+qda.pred <- list(c(pred[i], best.cv))
+# Add predictor to formula before removing from list to be iterated over
+formula.pre <- paste(formula.pre, pred[i], "+")
+pred <- pred[!pred %in% pred[i]]
+
+# Initialize variable to control while loop
+continue <- 1
+# Repeat what was done above iteratively, adding variables until the CV error stops changing
+while(continue == 1){
+  new.cv.err <- qda.best.var(pred, folds, formula.pre, train.df)
+  new.best.cv <- min(new.cv.err)
+  i <- which.min(new.cv.err)
+  qda.pred <- c(qda.pred, list(c(pred[i], new.best.cv)))
+  formula.pre <- paste(formula.pre, pred[i], "+")
+  pred <- pred[!pred %in% pred[i]]
+  # Check to determine if loop should continue
+  if (best.cv != new.best.cv){
+    best.cv <- new.best.cv
+  } else {
+    # Stop loop when CV error stops changing
+    continue <- 0
+  }
+}
+
+qda.pred
+formula.pre
+# Behavior ~ SOD1_N + pNUMB_N + Treatment
+```
+
+```{r}
+qda.fit <- qda(Behavior ~ SOD1_N + pNUMB_N + Treatment, train.df)
+qda.fit$means
+
+qda.pred <- predict(qda.fit, test.df)
+# Calculate test error
+mean(qda.pred$class != test.df$Behavior)
+
+confusionMatrix(as.factor(qda.pred$class), as.factor(test.df$Behavior))
+
+qda.roc <- roc(test.df$Behavior, qda.pred$posterior[, 1])
+auc(qda.roc)
+```
+## ROC Curves
+
+```{r}
+# Generating ROC curve figure
+lda.plot <- ggroc(lda.roc, linewidth=0.75) + theme_minimal() + geom_abline(slope = 1, intercept = 1) + annotate("text", x=0.3, y=0.4, label = "AUC: 1.000") + labs(title = "LDA ROC Curve")
+
+nb.plot <- ggroc(nb.roc, linewidth=0.75) + theme_minimal() + geom_abline(intercept = 1, slope = 1) + annotate("text", 0.3, 0.4, label="AUC: 0.9982") + labs(title = "Naive Bayes ROC Curve")
+
+qda.plot <- ggroc(qda.roc, linewidth=0.75) + theme_minimal() + geom_abline(intercept = 1, slope = 1) + annotate("text", 0.3, 0.4, label="AUC: 1.000") + labs(title="QDA ROC Curve")
+
+(lda.plot + qda.plot) / nb.plot
+
+ggsave("Plots/ROC.curves.png")
+```
+
+

@@ -1,0 +1,180 @@
+---
+title: "DataExploration"
+output: pdf_document
+author: Lilith Kotler
+---
+
+```{r, load_libs}
+library(tidyverse)
+library(glmnet)
+library(corrr)
+library(patchwork)
+```
+
+```{r, load_data}
+file <- "Data/processed_mouse_prot_exp.csv"
+df <- read_csv(file, show_col_types = FALSE)
+```
+
+## Exploration of subset
+
+```{r, EDA_plot}
+prot.subset <- df %>%
+  select(BRAF_N, DYRK1A_N, ITSN1_N, P38_N, pERK_N, SOD1_N, Ubiquitin_N)
+
+png("Plots/7.prot.comp.png")
+# Plot below makes it clear that there are major issues with multicollinearity in this data set
+plot(prot.subset)
+dev.off()
+
+plot(prot.subset)
+```
+
+```{r, EDA_plots}
+# Making tibble of correlations
+prot.cor <- correlate(df, diagonal = 0)
+
+prot.cor <- prot.cor %>%
+  mutate(high_cor = 0, .after = term)
+
+# Making column with rowwise sum of correlations greater that 0.7 (being used as cutoff for high correlation)
+high.cor.fn <- function(df, threshold=0.7){
+  df %>%
+    rowwise() %>%
+    mutate(high_cor = sum(abs(across(-c(term, high_cor))) > threshold), .after = term) %>%
+    ungroup()
+}
+prot.cor <- high.cor.fn(prot.cor)
+```
+
+```{r}
+# All upstream of pERK_N in MAPK pathway
+  # c("BDNF_N", "BRAF_N", "pBRAF_N", "pMEK_N", "MEK_N", "ERK_N")
+# All highly related to pNR2A_N, which has no other highly correlated proteins
+  #c("NR1_N", "pNR1_N", "NR2A_N", "NR2B_N", "pNR2B_N")
+# All are the inactive forms of proteins for which the active form is also in the data set and has lower multicollinearity
+ # c("CAMKII_N", "CREB_N", "ELK_N", "JNK_N", "RSK_N", "GSK3B_N", "MTOR_N")
+# All are highly related to other proteins that have fewer multicollinearity issues
+  # c("PKCA_N")
+# All are upstream of other proteins in data and therefore strongly contribute to multicollinearity issues
+  # c("DYRK1A_N")
+# Both are identical to each other so both much be removed because there is no way to know which protein the data actually belongs to
+  # c("ARC_N", "pS6_N")
+ 
+rm.prot <- c("BDNF_N", "BRAF_N", "pBRAF_N", "pMEK_N", "MEK_N", "ERK_N", "NR1_N", "pNR1_N", "NR2A_N", "NR2B_N", "pNR2B_N", "CAMKII_N", "CREB_N", "ELK_N", "JNK_N", "RSK_N", "GSK3B_N", "MTOR_N", "PKCA_N", "DYRK1A_N", "ARC_N", "pS6_N")
+length(rm.prot)
+
+keep.prot <- prot.cor %>%
+  select(-rm.prot) %>%
+  filter(!term %in% rm.prot) %>%
+  high.cor.fn() %>%
+  select(-c(high_cor, term)) %>%
+  names()
+
+# Remove unwanted proteins from df
+df <- df %>%
+  select(c(Behavior, Genotype, Treatment, keep.prot))
+dim(df)
+```
+
+## PCA
+
+```{r}
+set.seed(27)
+
+# Get quantitative variables only and scale them to prepare for PCA
+scaled <- df %>%
+  select(ends_with("_N")) %>%
+  scale()
+
+# Get first ten principal components
+pca <- prcomp(scaled, rank. = 10)
+
+# Create screeplot of PC's, will limit analysis to first two
+screeplot(pca)
+
+# As can be seen, PCA did a poor job of separating Genotype and Treatment, but PC2 separates Behavior well
+# This suggests that Behavior will be the best choice of predictor for the scope of this project
+p1 <- ggplot(pca$x, aes(PC1, PC2, color = df$Genotype)) +
+  geom_point() +
+  labs(color = "Genotype")
+p2 <- ggplot(pca$x, aes(PC1, PC2, color = df$Treatment)) +
+  geom_point() +
+  labs(color = "Treatment")
+p3 <- ggplot(pca$x, aes(PC1, PC2, color = df$Behavior)) +
+  geom_point() +
+  labs(color = "Behavior")
+
+(p1 + p2) / p3
+
+ggsave("Plots/PCA.all.vars.png")
+```
+
+## LASSO Variable Selection
+
+```{r, preparing_data}
+# Use new variable to prep data for LASSO to avoid altering original data
+data <- df
+
+# Convert categorical variables
+data <- data %>%
+  mutate(
+    Genotype = ifelse(Genotype == "Control", 0, 1),
+    Treatment = ifelse(Treatment == "Saline", 0, 1)
+  )
+
+# Prepare data for LASSO
+x <- model.matrix(Behavior ~ ., data)[, -1]
+y <- ifelse(df$Behavior == "C/S", 1, 0) # Convert categorical predictor
+
+# Divide data into training and testing sets
+set.seed(27) # For reproducibility
+train <- sample(1:nrow(x), nrow(x) / 2)
+test <- (-train)
+y.test <- y[test]
+
+# Create grid of lambda values to test
+grid <- 10^seq(4, -2, length = 100)
+```
+
+
+```{r, LASSO}
+set.seed(27) # For reproducibility
+
+# Fit LASSO model on training data
+lasso.model <- glmnet(x[train, ], y[train], alpha = 1)
+plot(lasso.model)
+
+# Do cross-validation LASSO procedure
+lasso.cv <- cv.glmnet(x[train, ], y[train], alpha = 1)
+png("Plots/LASSO.CV.png")
+plot(lasso.cv)
+dev.off()
+
+best.lambda <- lasso.cv$lambda.min
+# Predict with test data and calculate test error
+lasso.pred <- predict(lasso.model, s = best.lambda, newx = x[test, ])
+test.err <- mean((lasso.pred - y.test)^2)
+
+# Get variable coefficients using all data
+lasso.out <- glmnet(x, y, alpha = 1, lambda = grid)
+lasso.coef <- predict(lasso.out, type = "coefficients", s = best.lambda)[,]
+
+# Best lambda value
+best.lambda
+
+# Test error
+test.err
+
+# Coefficients that are not equal to zero
+lasso.coef[lasso.coef != 0]
+```
+
+```{r, save_shrunken_data}
+# Save Shrunken Data
+sel.var <- names(lasso.coef[lasso.coef != 0])[-1]
+df <- df %>%
+  select(c(Behavior, sel.var))
+file <- "Data/shrunken_mouse_prot_exp.csv"
+write_csv(df, file)
+```
